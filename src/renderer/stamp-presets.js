@@ -52,6 +52,33 @@ export function initStampPresets({
   _placementMode = placementMode;
   _setPlacementMode = setPlacementMode;
   if (isStampTrialPlacing) _isStampTrialPlacing = isStampTrialPlacing;
+  _watchPaletteDpr();
+}
+
+// スタンプ一覧のサムネは rebuildStampPalette 時点の devicePixelRatio で
+// 一度だけ描く canvas。起動後にウインドウを表示倍率の違うモニタへ移す /
+// Windows の拡大率が変わると、低倍率で描いた絵が引き伸ばされてぼやける
+// (2026-12 ユーザー報告、起動し直すと直る)。倍率の変化を検知して一覧を
+// 描き直す。`(resolution: Ndppx)` の MediaQueryList は「今の倍率から
+// 外れた」ときに 1 回 change するので、その都度新しい倍率で張り直す。
+let _paletteDprWatching = false;
+function _watchPaletteDpr() {
+  if (_paletteDprWatching) return;
+  if (typeof globalThis.matchMedia !== "function") return;
+  _paletteDprWatching = true;
+  const arm = () => {
+    const dpr = globalThis.devicePixelRatio || 1;
+    const mq = globalThis.matchMedia(`(resolution: ${dpr}dppx)`);
+    mq.addEventListener("change", () => {
+      try {
+        rebuildStampPalette();
+      } catch (err) {
+        console.warn("[stamp-presets] palette repaint on DPR change failed", err);
+      }
+      arm();
+    }, { once: true });
+  };
+  arm();
 }
 
 // ---- Active preset --------------------------------------------------
