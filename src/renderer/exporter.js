@@ -402,8 +402,11 @@ function _formFieldTextVectorOps(ctx, ov, zoom, monoOverlays) {
  *
  * @param {any} ov
  * @param {CanvasRenderingContext2D} [ctx] 採寸 ctx (テストで stub 注入可)
+ * 各行の width は採寸上の行幅 (canonical pt)。viewer はこれを「画面上の
+ * 行幅の上限」として使う (measuredLineScaleX)。
+ *
  * @returns {{ rot:number, naturalW:number, naturalH:number,
- *             lines: Array<{ text:string, x:number, baseline:number }> } | null}
+ *             lines: Array<{ text:string, x:number, baseline:number, width:number }> } | null}
  */
 export function measureOverlayTextLayout(ov, ctx = _vectorMeasureCtx()) {
   const props = ov?.properties ?? {};
@@ -423,7 +426,10 @@ export function measureOverlayTextLayout(ov, ctx = _vectorMeasureCtx()) {
     const lines = [];
     for (let i = 0; i < raw.length; i++) {
       if (raw[i].trim() === "") continue;
-      lines.push({ text: raw[i], x: 0, baseline: i * lineHeight + baseOff });
+      lines.push({
+        text: raw[i], x: 0, baseline: i * lineHeight + baseOff,
+        width: ctx.measureText(raw[i]).width / Z,
+      });
     }
     return { rot, naturalW, naturalH, lines };
   }
@@ -451,11 +457,37 @@ export function measureOverlayTextLayout(ov, ctx = _vectorMeasureCtx()) {
       if (alignH === "right") x = ov.w - padX - lineW;
       else if (alignH === "center") x = (ov.w - lineW) / 2;
       else x = padX;
-      lines.push({ text: raw[i], x, baseline: baseY + i * lineHeight + baseOff });
+      lines.push({
+        text: raw[i], x, baseline: baseY + i * lineHeight + baseOff, width: lineW,
+      });
     }
     return { rot: 0, naturalW: ov.w, naturalH: ov.h, lines };
   }
   return null;
+}
+
+/**
+ * 採寸行幅 (targetPx) に対して DOM が実際に組んだ行幅 (actualPx) が広い
+ * とき、行 span に掛ける横方向の縮小率を返す (それ以外は 1 = 何もしない)。
+ *
+ * 行分割は EXPORT_ZOOM (900dpi 相当) の採寸で決めるが、画面の span は
+ * fontSize×zoom の小さい px で Chromium が組む。小さい px (8pt など) では
+ * 字送りが整数 px に丸められたり埋め込みビットマップの字幅になったりして、
+ * 採寸より数 % 広く組まれることがある — 枠幅いっぱいまで詰めた行はその
+ * 分だけ枠 (+8pt のクリップ) を越え、枠を広げても折返しが追随するだけで
+ * 行末が見切れ続ける。確定出力 (canvas) は採寸どおりなので、画面側を
+ * 採寸幅へ縮めて一致させる。狭く組まれた場合 (見切れない) は触らない。
+ *
+ * @param {number} targetPx 採寸行幅 × viewer zoom
+ * @param {number} actualPx DOM の実測行幅
+ * @param {number} [tolPx]  これ以下の差は無視 (従来表示を変えない)
+ * @returns {number} 0 < k ≤ 1
+ */
+export function measuredLineScaleX(targetPx, actualPx, tolPx = 0.5) {
+  if (!Number.isFinite(targetPx) || !Number.isFinite(actualPx)) return 1;
+  if (targetPx <= 0 || actualPx <= 0) return 1;
+  if (actualPx <= targetPx + tolPx) return 1;
+  return targetPx / actualPx;
 }
 
 /** 2 つの overlay 矩形 (canonical pt) が重なるか。 */

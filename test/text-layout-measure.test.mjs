@@ -13,7 +13,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { measureOverlayTextLayout, EXPORT_ZOOM } from "../src/renderer/exporter.js";
+import { measureOverlayTextLayout, measuredLineScaleX, EXPORT_ZOOM } from "../src/renderer/exporter.js";
 
 function stubCtx() {
   return {
@@ -137,4 +137,30 @@ test("対象外 overlay は null (stamp / callout / check / 空値)", () => {
     ctx,
   );
   assert.deepEqual(empty.lines, []);
+});
+
+test("行ごとの採寸幅 width (canonical pt) を返す — text / form_field とも", () => {
+  // fontSize 8 → 1 文字 4pt。w=20pt → 5 文字/行。
+  const t = measureOverlayTextLayout({
+    type: "text", x: 0, y: 0, w: 20, h: 16,
+    properties: { text: "aaaaaaa", fontSize: 8 },
+  }, stubCtx());
+  assert.deepEqual(t.lines.map((l) => l.text), ["aaaaa", "aa"]);
+  approx(t.lines[0].width, 20);
+  approx(t.lines[1].width, 8);
+  const f = measureOverlayTextLayout({
+    type: "form_field", x: 0, y: 0, w: 100, h: 30,
+    properties: { fieldKind: "text", value: "abc", fontSize: 12 },
+  }, stubCtx());
+  approx(f.lines[0].width, 18);
+});
+
+test("measuredLineScaleX: 採寸より広く組まれた行だけ縮める (狭い・誤差内・不正値は 1)", () => {
+  approx(measuredLineScaleX(100, 104), 100 / 104); // 8pt で 4% 太った行
+  assert.equal(measuredLineScaleX(100, 100), 1);
+  assert.equal(measuredLineScaleX(100, 100.4), 1); // 許容差内は触らない
+  assert.equal(measuredLineScaleX(100, 96), 1);    // 狭い行は見切れないので触らない
+  assert.equal(measuredLineScaleX(100, NaN), 1);   // 未接続で実測不能
+  assert.equal(measuredLineScaleX(0, 50), 1);
+  assert.equal(measuredLineScaleX(100, 0), 1);
 });
