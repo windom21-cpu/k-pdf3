@@ -13,7 +13,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { measureOverlayTextLayout, measuredLineScaleX, EXPORT_ZOOM } from "../src/renderer/exporter.js";
+import {
+  measureOverlayTextLayout, measuredLineScaleX, fitTextOverlayBoxToLayout, EXPORT_ZOOM,
+} from "../src/renderer/exporter.js";
 
 function stubCtx() {
   return {
@@ -163,4 +165,58 @@ test("measuredLineScaleX: 採寸より広く組まれた行だけ縮める (狭�
   assert.equal(measuredLineScaleX(100, NaN), 1);   // 未接続で実測不能
   assert.equal(measuredLineScaleX(0, 50), 1);
   assert.equal(measuredLineScaleX(100, 0), 1);
+});
+
+// ---- 編集確定時の枠フィット (改行入りテキストの見切れ対策) ----
+// stub: 1 文字 = fontSize×0.5 pt。fontSize 10.5 → 5.25pt/字。
+
+test("fitTextOverlayBoxToLayout: 編集枠が最長行の採寸幅より僅かに狭いと幅を広げ、行が落ちない", () => {
+  // 最長行 36 字 = 189pt。編集枠は offsetWidth の整数 px 丸めで 188pt に
+  // なったケース (Electron 合成再現: MS 明朝 10.5pt / zoom 0.75)。
+  const text = `${"あ".repeat(36)}\n${"い".repeat(10)}\nう`;
+  const props = { text, fontSize: 10.5 };
+  // 修正前の保存値 (188×32) では 4 行に折り返して最終行が枠外へ落ちる。
+  const before = measureOverlayTextLayout(
+    { type: "text", x: 0, y: 0, w: 188, h: 32, properties: props }, stubCtx(),
+  );
+  assert.equal(before.lines.length, 4);
+  const fit = fitTextOverlayBoxToLayout(props, 188, 32, Infinity, stubCtx());
+  assert.deepEqual(fit, { w: 189, h: 32 });
+  const after = measureOverlayTextLayout(
+    { type: "text", x: 0, y: 0, w: fit.w, h: fit.h, properties: props }, stubCtx(),
+  );
+  assert.equal(after.lines.length, 3);
+});
+
+test("fitTextOverlayBoxToLayout: 足りている枠は 1pt も変えない (手で広げた枠も縮めない)", () => {
+  const props = { text: "あいう\nえお", fontSize: 12 };
+  assert.deepEqual(
+    fitTextOverlayBoxToLayout(props, 300, 80, Infinity, stubCtx()),
+    { w: 300, h: 80 },
+  );
+  assert.deepEqual(
+    fitTextOverlayBoxToLayout(props, 40, 24, Infinity, stubCtx()),
+    { w: 40, h: 24 },
+  );
+});
+
+test("fitTextOverlayBoxToLayout: 紙の右端 (maxW) で頭打ちの行は折り返し、その分だけ高さを広げる", () => {
+  // 20 字 × 6pt = 120pt の行が maxW 100pt に収まらない → 幅 100 (16 字/行)
+  // で 2 行 + 2 行目 = 計 3 行 → 高さ 36pt。
+  const props = { text: `${"あ".repeat(20)}\nい`, fontSize: 12 };
+  const fit = fitTextOverlayBoxToLayout(props, 90, 24, 100, stubCtx());
+  assert.deepEqual(fit, { w: 100, h: 36 });
+  const lay = measureOverlayTextLayout(
+    { type: "text", x: 0, y: 0, w: fit.w, h: fit.h, properties: props }, stubCtx(),
+  );
+  assert.equal(lay.lines.length, 3);
+  // 既に上限を超えている編集枠は維持 (縮めない)
+  assert.equal(fitTextOverlayBoxToLayout(props, 110, 24, 100, stubCtx()).w, 110);
+});
+
+test("fitTextOverlayBoxToLayout: 行高は props.lineHeight を反映、末尾の空行も行数に数える", () => {
+  const fit = fitTextOverlayBoxToLayout(
+    { text: "A\n\nB\n", fontSize: 10, lineHeight: 1.5 }, 60, 10, Infinity, stubCtx(),
+  );
+  assert.deepEqual(fit, { w: 60, h: 60 }); // 4 行 × 15pt
 });

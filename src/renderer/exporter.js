@@ -467,6 +467,56 @@ export function measureOverlayTextLayout(ov, ctx = _vectorMeasureCtx()) {
 }
 
 /**
+ * 編集確定時の text overlay の枠 (natural frame、canonical pt) を、確定後の
+ * 表示 / 出力が使う canvas 採寸 (measureOverlayTextLayout と同じ ctx.font・
+ * wrapCanvasText @ EXPORT_ZOOM) で「見切れない大きさ」へ広げる。縮めない。
+ *
+ * 編集中の枠サイズは contentEditable の offsetWidth / offsetHeight
+ * (整数 px に四捨五入) から来るので、最長行の採寸幅より最大 1pt 弱狭く
+ * 保存されることがある。すると確定後の採寸折返しで最長行の末尾 1 文字が
+ * 次行へ落ち、以降の行が 1 行ずつ押し出されて枠 (+8pt クリップ) の下へ
+ * 見切れる (改行を含むテキストで顕著。画面・印刷・保存とも同じ採寸なので
+ * 全経路の症状)。DOM と canvas の字幅差 (小さい px のヒンティング等) で
+ * 狭く出た場合も同じ結果になるので、ここで採寸を正として補正する。
+ *
+ * 規則: ① 幅 = max(現在幅, min(改行区切りの最長行の採寸幅を切り上げ, maxW))
+ *       ② その幅で採寸折返しした行数 × 行高を下回らないよう高さを広げる
+ * maxW (紙の右端までの幅など) で頭打ちになった行は従来どおり折り返し、
+ * その分は ② で高さに反映される。
+ *
+ * @param {{ text?: string, fontSize?: number, fontId?: string,
+ *           digitsHanko?: boolean, lineHeight?: number }} props
+ * @param {number} naturalW 編集枠から求めた幅 (pt)
+ * @param {number} naturalH 編集枠から求めた高さ (pt)
+ * @param {number} [maxW]   幅の上限 (pt)。既に naturalW が超えていれば naturalW を維持
+ * @param {CanvasRenderingContext2D} [ctx] テスト用に注入可
+ * @returns {{ w: number, h: number }}
+ */
+export function fitTextOverlayBoxToLayout(
+  props, naturalW, naturalH, maxW = Infinity, ctx = _vectorMeasureCtx(),
+) {
+  const Z = EXPORT_ZOOM;
+  const text = String(props?.text ?? "");
+  const fontSize = props?.fontSize ?? 12;
+  ctx.font = `${fontSize * Z}px ${getTextFontStack(props?.fontId, {
+    digitsHanko: !!props?.digitsHanko,
+  })}`;
+  let longest = 0;
+  for (const para of text.split("\n")) {
+    const lw = ctx.measureText(para).width / Z;
+    if (lw > longest) longest = lw;
+  }
+  let w = naturalW;
+  if (Number.isFinite(longest) && longest > w) {
+    w = Math.max(w, Math.min(Math.ceil(longest), maxW));
+  }
+  const lineCount = wrapCanvasText(ctx, text, w * Z).length;
+  const lineHeight = fontSize * (props?.lineHeight ?? 1);
+  const h = Math.max(naturalH, Math.ceil(lineCount * lineHeight));
+  return { w, h };
+}
+
+/**
  * 採寸行幅 (targetPx) に対して DOM が実際に組んだ行幅 (actualPx) が広い
  * とき、行 span に掛ける横方向の縮小率を返す (それ以外は 1 = 何もしない)。
  *

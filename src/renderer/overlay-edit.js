@@ -14,6 +14,7 @@
 
 import { UpdateOverlayCommand, CompositeCommand } from "../domain/commands.js";
 import { getTextFontStack } from "./fonts.js";
+import { fitTextOverlayBoxToLayout } from "./exporter.js";
 import { planLinkPropagation } from "./form-link.js";
 import { getCurrentTabOrder } from "./form-fill.js";
 
@@ -124,9 +125,38 @@ export function handleTextEditCommit(id, newText, opts = {}) {
         ov.properties?.fontSize ?? 12,
         Math.ceil(opts.visibleCanonicalH),
       );
+      // 編集枠 (整数 px 丸めの offsetWidth 由来) が確定後の canvas 採寸
+      // より僅かに狭いと、最長行の末尾が次行へ落ちて行が枠の下へ見切れる。
+      // text overlay は確定後の表示と同じ採寸で枠を広げる (縮めない)。
+      // 吹き出しは確定後も DOM 折返しなので従来どおり編集枠そのまま。
+      let fitW = naturalW;
+      let fitH = naturalH;
+      if (ov.type === "text") {
+        // 幅の上限 = 紙の右端 (下の fallback と同じ定義)。90/270° 回転
+        // テキストは紙の縦方向へ伸びるので上限なし。
+        let maxNaturalW = Infinity;
+        const row = _viewer?._pages?.find((p) => p.pageNo === ov.pageNo);
+        if (row && !isVert) {
+          const cw = row.cropW ?? row.width ?? 595;
+          const ch = row.cropH ?? row.height ?? 842;
+          const userRot = (((row.userRotation ?? 0) % 360) + 360) % 360;
+          const swap = userRot === 90 || userRot === 270;
+          const pageW = swap ? ch : cw;
+          maxNaturalW = Math.max(60, pageW - (ov.x ?? 0) - 4);
+        }
+        try {
+          const fit = fitTextOverlayBoxToLayout(
+            { ...ov.properties, text: newText }, naturalW, naturalH, maxNaturalW,
+          );
+          fitW = fit.w;
+          fitH = fit.h;
+        } catch (err) {
+          console.warn("[text-fit] canvas fit skipped:", err);
+        }
+      }
       sizePatch = isVert
-        ? { w: naturalH, h: naturalW }
-        : { w: naturalW, h: naturalH };
+        ? { w: fitH, h: fitW }
+        : { w: fitW, h: fitH };
     } else {
       // Legacy fallback: page-edge-capped measure (β.25 C1 recipe).
       // The cap models "box left edge → paper right edge", which only
