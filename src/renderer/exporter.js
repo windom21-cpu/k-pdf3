@@ -517,6 +517,66 @@ export function fitTextOverlayBoxToLayout(
 }
 
 /**
+ * 配置済み text overlay の書式 (文字サイズ / 書体) を後から変えたときの枠
+ * (natural frame、canonical pt) を求める。
+ *
+ * 文字サイズが変わったら枠を同じ比率で拡大 / 縮小する — 字幅はサイズに
+ * 比例するので、元の折返し位置 (行分割) がそのまま保たれる。拡大は maxW
+ * (紙の右端までの幅など) で頭打ちにし、頭打ちで折返しが増えた分や書体
+ * 変更で字幅が増えた分は fitTextOverlayBoxToLayout が「見切れない大きさ」
+ * まで広げる。サイズが同じなら比率 1 = 広げる方向の補正だけ。
+ *
+ * 手で狭めた枠は尊重する: 変更前の時点で枠が最長行より狭かった (= 意図的に
+ * 折り返させている / 紙の右端で頭打ち) 場合は、幅を最長行まで広げ直さず、
+ * 比率どおりの幅のまま高さだけを折返し行数分まで広げる。
+ *
+ * @param {{ fontSize?: number }} prevProps 変更前の properties
+ * @param {{ text?: string, fontSize?: number, fontId?: string,
+ *           digitsHanko?: boolean, lineHeight?: number }} nextProps 変更後
+ * @param {number} naturalW 現在の枠幅 (pt)
+ * @param {number} naturalH 現在の枠高さ (pt)
+ * @param {number} [maxW]   幅の上限 (pt)
+ * @param {CanvasRenderingContext2D} [ctx] テスト用に注入可
+ * @returns {{ w: number, h: number }}
+ */
+export function refitTextOverlayBoxForStyle(
+  prevProps, nextProps, naturalW, naturalH, maxW = Infinity, ctx = _vectorMeasureCtx(),
+) {
+  const prevSize = prevProps?.fontSize ?? 12;
+  const nextSize = nextProps?.fontSize ?? 12;
+  const ratio = prevSize > 0 && nextSize > 0 ? nextSize / prevSize : 1;
+  let w = naturalW;
+  let h = naturalH;
+  if (ratio > 1) {
+    w = Math.max(naturalW, Math.min(Math.ceil(naturalW * ratio), maxW));
+    h = Math.ceil(naturalH * ratio);
+  } else if (ratio < 1) {
+    w = Math.min(naturalW, Math.max(40, Math.ceil(naturalW * ratio)));
+    h = Math.min(naturalH, Math.max(nextSize, Math.ceil(naturalH * ratio)));
+  }
+  // 変更前に折り返していたか (1pt 未満の不足は確定時の丸め誤差なので除く)。
+  const Z = EXPORT_ZOOM;
+  const text = String(nextProps?.text ?? "");
+  ctx.font = `${prevSize * Z}px ${getTextFontStack(prevProps?.fontId, {
+    digitsHanko: !!prevProps?.digitsHanko,
+  })}`;
+  let prevLongest = 0;
+  for (const para of text.split("\n")) {
+    const lw = ctx.measureText(para).width / Z;
+    if (lw > prevLongest) prevLongest = lw;
+  }
+  if (Number.isFinite(prevLongest) && naturalW + 1 < prevLongest) {
+    ctx.font = `${nextSize * Z}px ${getTextFontStack(nextProps?.fontId, {
+      digitsHanko: !!nextProps?.digitsHanko,
+    })}`;
+    const lineCount = wrapCanvasText(ctx, text, w * Z).length;
+    const lineHeight = nextSize * (nextProps?.lineHeight ?? 1);
+    return { w, h: Math.max(h, Math.ceil(lineCount * lineHeight)) };
+  }
+  return fitTextOverlayBoxToLayout(nextProps, w, h, maxW, ctx);
+}
+
+/**
  * 採寸行幅 (targetPx) に対して DOM が実際に組んだ行幅 (actualPx) が広い
  * とき、行 span に掛ける横方向の縮小率を返す (それ以外は 1 = 何もしない)。
  *

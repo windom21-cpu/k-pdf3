@@ -14,7 +14,7 @@
 
 import { UpdateOverlayCommand, CompositeCommand } from "../domain/commands.js";
 import { getTextFontStack } from "./fonts.js";
-import { fitTextOverlayBoxToLayout } from "./exporter.js";
+import { fitTextOverlayBoxToLayout, refitTextOverlayBoxForStyle } from "./exporter.js";
 import { planLinkPropagation } from "./form-link.js";
 import { getCurrentTabOrder } from "./form-fill.js";
 
@@ -406,6 +406,33 @@ export function fitCalloutBox(ov) {
   const naturalW = Math.max((isVert ? ov.h : ov.w) ?? 0, minW);
   const naturalH = measureCalloutWrappedHeight(text, fontSize, fontStack, naturalW);
   return isVert ? { w: naturalH, h: naturalW } : { w: naturalW, h: naturalH };
+}
+
+/** 配置済みテキスト枠の書式 (文字サイズ / 書体) を後から変えたときの
+ *  canonical { w, h } を返す (fitCalloutBox のテキスト版)。枠は文字サイズの
+ *  比率で拡縮し、紙の右端で頭打ち、足りない分は確定時と同じ canvas 採寸で
+ *  広げる。90/270° 回転テキストは natural frame で計算して転置で戻す。
+ *  @param {any} ov        変更前の overlay
+ *  @param {object} nextProps 変更後の properties */
+export function fitTextBoxForStyle(ov, nextProps) {
+  const isVert = isVertRotation(ov);
+  const naturalW = (isVert ? ov.h : ov.w) ?? 0;
+  const naturalH = (isVert ? ov.w : ov.h) ?? 0;
+  // 幅の上限 = 紙の右端 (handleTextEditCommit と同じ定義)。
+  let maxNaturalW = Infinity;
+  const row = _viewer?._pages?.find((p) => p.pageNo === ov.pageNo);
+  if (row && !isVert) {
+    const cw = row.cropW ?? row.width ?? 595;
+    const ch = row.cropH ?? row.height ?? 842;
+    const userRot = (((row.userRotation ?? 0) % 360) + 360) % 360;
+    const swap = userRot === 90 || userRot === 270;
+    const pageW = swap ? ch : cw;
+    maxNaturalW = Math.max(60, pageW - (ov.x ?? 0) - 4);
+  }
+  const fit = refitTextOverlayBoxForStyle(
+    ov.properties, nextProps, naturalW, naturalH, maxNaturalW,
+  );
+  return isVert ? { w: fit.h, h: fit.w } : { w: fit.w, h: fit.h };
 }
 
 /** Measure the height (canonical pt) needed to fit `text` in a box of

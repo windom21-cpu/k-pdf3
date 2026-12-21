@@ -32,6 +32,7 @@ eq(h0.canUndo(), false, "empty canUndo");
 eq(h0.canRedo(), false, "empty canRedo");
 eq(h0.undo(), null, "empty undo returns null");
 eq(h0.redo(), null, "empty redo returns null");
+eq(h0.peekUndo(), null, "empty peekUndo returns null");
 
 // ---------- 2. AddOverlayCommand undo/redo ----------
 console.log("\n[2] Add → undo → redo round-trip");
@@ -44,6 +45,7 @@ const addCmd = new AddOverlayCommand(store, {
   properties: { text: "hello", fontSize: 12 },
 });
 history.execute(addCmd);
+ok(history.peekUndo() === addCmd && history.canUndo(), "peekUndo returns top without popping");
 eq(store.count(), 1, "after add: count = 1");
 eq(history.canUndo(), true, "canUndo true after add");
 eq(history.canRedo(), false, "canRedo false after add");

@@ -14,7 +14,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  measureOverlayTextLayout, measuredLineScaleX, fitTextOverlayBoxToLayout, EXPORT_ZOOM,
+  measureOverlayTextLayout, measuredLineScaleX, fitTextOverlayBoxToLayout,
+  refitTextOverlayBoxForStyle, EXPORT_ZOOM,
 } from "../src/renderer/exporter.js";
 
 function stubCtx() {
@@ -219,4 +220,56 @@ test("fitTextOverlayBoxToLayout: 行高は props.lineHeight を反映、末尾�
     { text: "A\n\nB\n", fontSize: 10, lineHeight: 1.5 }, 60, 10, Infinity, stubCtx(),
   );
   assert.deepEqual(fit, { w: 60, h: 60 }); // 4 行 × 15pt
+});
+
+// ---- 配置済みテキストの文字サイズを後から変えたときの枠追従 ----------------
+// stub: 1 文字 = fontSize×0.5 pt、行高 = fontSize×1。
+
+test("style refit: サイズを上げると枠が同じ比率で広がり、行分割が変わらない", () => {
+  // 12pt・10 文字 = 60pt 幅・1 行 (h=15)。24pt にすると 120pt 必要。
+  const prev = { text: "aaaaaaaaaa", fontSize: 12 };
+  const next = { ...prev, fontSize: 24 };
+  const r = refitTextOverlayBoxForStyle(prev, next, 60, 15, Infinity, stubCtx());
+  assert.equal(r.w, 120);
+  assert.equal(r.h, 30);
+  const lay = measureOverlayTextLayout(
+    { type: "text", x: 0, y: 0, w: r.w, h: r.h, properties: next }, stubCtx(),
+  );
+  assert.equal(lay.lines.length, 1);
+});
+
+test("style refit: 紙の右端で頭打ちになったら折り返した行数分だけ高さを広げる", () => {
+  const prev = { text: "aaaaaaaaaa", fontSize: 12 };
+  const next = { ...prev, fontSize: 24 };
+  // maxW 80pt → 24pt では 6 文字/行 → 2 行 = 48pt
+  const r = refitTextOverlayBoxForStyle(prev, next, 60, 15, 80, stubCtx());
+  assert.equal(r.w, 80);
+  assert.equal(r.h, 48);
+});
+
+test("style refit: サイズを下げると枠も縮むが、本文が見切れる大きさにはならない", () => {
+  const prev = { text: "aaaaaaaaaa\nbb", fontSize: 24 };
+  const next = { ...prev, fontSize: 12 };
+  const r = refitTextOverlayBoxForStyle(prev, next, 120, 58, Infinity, stubCtx());
+  assert.equal(r.w, 60);
+  assert.equal(r.h, 29);
+  assert.ok(r.h >= 2 * 12);
+});
+
+test("style refit: サイズが同じ (書体だけ変更) なら足りている枠は 1pt も変えない", () => {
+  const p = { text: "aaaa", fontSize: 12 };
+  const r = refitTextOverlayBoxForStyle(p, { ...p, fontId: "gothic" }, 200, 40, Infinity, stubCtx());
+  assert.deepEqual(r, { w: 200, h: 40 });
+});
+
+test("style refit: 手で狭めて折り返させている枠は、幅を最長行まで広げ直さない", () => {
+  // 12pt・10 文字 (60pt 必要) を 30pt 幅に狭めて 2 行にしている枠。
+  const prev = { text: "aaaaaaaaaa", fontSize: 12 };
+  const next = { ...prev, fontSize: 24 };
+  const r = refitTextOverlayBoxForStyle(prev, next, 30, 24, Infinity, stubCtx());
+  assert.equal(r.w, 60);   // 比率どおり (120 へは広げない)
+  assert.equal(r.h, 48);   // 5 文字/行 × 2 行のまま
+  // 書体だけ変更でも幅は据え置き
+  const r2 = refitTextOverlayBoxForStyle(prev, { ...prev, fontId: "gothic" }, 30, 24, Infinity, stubCtx());
+  assert.deepEqual(r2, { w: 30, h: 24 });
 });

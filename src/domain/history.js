@@ -50,6 +50,12 @@ export class HistoryStack {
     return this._undo.length > 0;
   }
 
+  /** 直近の (次に undo される) コマンドを取り出さずに返す。無ければ null。
+   *  @returns {Command | null} */
+  peekUndo() {
+    return this._undo.length > 0 ? this._undo[this._undo.length - 1] : null;
+  }
+
   /** @returns {boolean} */
   canRedo() {
     return this._redo.length > 0;

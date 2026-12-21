@@ -45,6 +45,7 @@ import {
   measureCalloutSize,
   measureCalloutWrappedHeight,
   fitCalloutBox,
+  fitTextBoxForStyle,
 } from "./overlay-edit.js";
 import {
   initOverlaySelection,
@@ -218,6 +219,12 @@ const _bootTab = createTabState();
 // are pushed into the active TabState by saveActiveTabSnapshot().
 let projectStore = _bootTab.projectStore;
 let history = _bootTab.history;
+/** テキスト書式バー (サイズ / 色) が「選択中の枠の現在値」を映している間
+ *  true。詳細は resetTextStyleDefaults 周辺のコメント参照。 */
+let _textToolbarBound = false;
+/** インライン編集中に 1 文字でも入力 (IME 変換中を含む) があった overlay
+ *  の id。「置いた直後で未入力」の判定に使う (undoFreshPlacementWhileEditing)。 */
+let _inlineEditDirtyId = null;
 
 const $ = (id) => document.getElementById(id);
 const btnOpen = $("btn-open");
@@ -287,6 +294,7 @@ const viewer = new Viewer(viewerContainer, {
   },
   onOverlayDblclick: handleOverlayDblclick,
   onTextEditCommit: handleTextEditCommit,
+  onTextEditEnd: (id) => handleTextEditEnd(id),
   onOverlayDragEnd: handleOverlayDragEnd,
   // β.107: 群移動 — viewer は selection 状態を持たないので、selection 中
   // 全 id を返す callback を渡し、群移動 commit 用 callback で 1 undo に
@@ -403,6 +411,7 @@ initOverlaySelection({
     refreshModeOptionsBar();
     populateFormFieldOptionsBar();
     populateTextToolbar();
+    syncTextToolbarDefaults();
     // β.102/β.103: shape を 1 つだけ選んだら shape palette popup の
     // 値をその overlay のものに同期する。popup が hidden でも値だけは
     // 更新しておく (次に popup を開いた時に反映)。
@@ -838,6 +847,11 @@ function handlePagePointerDown(pageNo, x, y, evt, div) {
   if (isStampTrialPlacing()) {
     placeStampTrial(pageNo, x, y, div);
     return;
+  }
+  // 書式バーが「選択中のテキスト枠の値」を映しているだけのときは、新規
+  // 配置の前に既定 (12pt・黒) へ戻す — 前の枠の書式を次の入力へ持ち越さない。
+  if (placementMode === "text" || placementMode === "callout") {
+    releaseTextToolbarBinding();
   }
   if (placementMode === "text") {
     placeText(pageNo, x, y);
@@ -2569,6 +2583,30 @@ function actionUndo() {
   history.undo();
 }
 
+// 入力があった編集中 overlay の id を覚える (id は overlay ごとに一意なので
+// 明示的なリセットは不要)。
+document.addEventListener("input", (e) => {
+  const t = e.target;
+  if (t instanceof HTMLElement && t.isContentEditable && viewer?._editingId) {
+    _inlineEditDirtyId = viewer._editingId;
+  }
+}, true);
+
+/** 編集中の枠が「直前の操作で置いたばかり・未入力」なら、編集を抜けて
+ *  配置そのものを Undo する。該当しなければ何もせず false。 */
+function undoFreshPlacementWhileEditing(target) {
+  const editId = viewer?._editingId;
+  if (!editId || _inlineEditDirtyId === editId) return false;
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.closest(".overlay")?.dataset?.overlayId !== editId) return false;
+  const top = typeof history?.peekUndo === "function" ? history.peekUndo() : null;
+  if (!(top instanceof AddOverlayCommand) || top._snapshot?.id !== editId) return false;
+  viewer.exitTextEdit();
+  if (getSelectedIds().includes(editId)) clearSelection();
+  history.undo();
+  return true;
+}
+
 function actionRedo() {
   history.redo();
 }
@@ -3911,6 +3949,16 @@ window.addEventListener("keydown", (e) => {
     return;
   }
 
+  // 置いた直後 (まだ何も打っていない) のテキスト枠 / 吹き出しの編集中に
+  // Ctrl+Z → その枠ごと取り消す。誤クリックで枠を作ってしまったとき、
+  // 編集を抜けてからでないと Ctrl+Z が効かない (入力欄の native undo に
+  // 吸われて何も起きない) のを解消する。打鍵後は従来どおり native undo。
+  if (inText && key === "z" && !e.shiftKey && !e.isComposing &&
+      undoFreshPlacementWhileEditing(target)) {
+    e.preventDefault();
+    return;
+  }
+
   // Other shortcuts (undo/redo) defer to the host text input's native
   // handling while editing.
   if (inText) return;
@@ -4909,9 +4957,24 @@ function applyTextStyleToEditingOrSelected() {
     const ov = projectStore.get(id);
     if (!ov) continue;
     if (ov.type === "text") {
-      projectStore.update(id, {
-        properties: { ...ov.properties, fontId, fontSize, color, digitsHanko, bold },
-      });
+      const properties = { ...ov.properties, fontId, fontSize, color, digitsHanko, bold };
+      // 文字サイズ / 書体が変わると本文の必要サイズが変わるので、枠も
+      // 追従させる (サイズ比で拡縮 + 見切れない大きさまで採寸で広げる)。
+      // 色・太字だけの変更では枠に触らない。
+      const p0 = ov.properties ?? {};
+      const metricsChanged =
+        (p0.fontSize ?? 12) !== fontSize ||
+        (p0.fontId ?? null) !== (fontId ?? null) ||
+        !!p0.digitsHanko !== !!digitsHanko;
+      let box = null;
+      if (metricsChanged) {
+        try {
+          box = fitTextBoxForStyle(ov, properties);
+        } catch (err) {
+          console.warn("[text-fit] style refit skipped:", err);
+        }
+      }
+      projectStore.update(id, box ? { w: box.w, h: box.h, properties } : { properties });
     } else if (_isCalloutOverlay(ov)) {
       // フォント/サイズ変更で本文の必要サイズが変わるので、枠を本文に
       // 合わせて自動拡大する (はみ出し防止、2026-06-02 ユーザー選択)。
@@ -5183,6 +5246,67 @@ function populateFormFieldOptionsBar() {
   }
 }
 
+// ---- 文字サイズ・色は入力のたびに既定 (12pt・黒) へ戻す -----------------
+// ユーザー要望 (2026-12-21): 変更したサイズ / 色が次回の入力に持ち越される
+// のをやめ、常に 12pt・黒から始める。戻すタイミングは
+//   ① テキスト枠 / 吹き出しの編集が終わったとき (その枠が選択中でなければ)
+//   ② 選択していたテキスト枠 / 吹き出しの選択が外れたとき
+//   ③ 選択中の枠の値を映したまま新規配置するとき (配置の直前)
+// 何も選択していない状態でユーザーが選んだ値は、次に置く 1 枠にだけ効く。
+// 書体 / 太字 / 数字 hanko 風は対象外 (従来どおり記憶)。
+// (状態 _textToolbarBound は module 冒頭で宣言 — onSelectionChanged が
+// module 評価の途中で走っても TDZ にならないように。)
+
+function resetTextStyleDefaults() {
+  if (textSizeSel) textSizeSel.value = String(TEXT_FONT_DEFAULT_SIZE);
+  if (textColorSel) textColorSel.value = "#000000";
+}
+
+function _hasTextLikeSelection() {
+  return getSelectedIds().some((id) => {
+    const ov = projectStore?.get(id);
+    return !!ov && (ov.type === "text" || _isCalloutOverlay(ov));
+  });
+}
+
+/** onSelectionChanged から: 選択が外れたら既定へ戻す (②)。 */
+function syncTextToolbarDefaults() {
+  if (viewer?._editingId) return;
+  if (_hasTextLikeSelection()) {
+    _textToolbarBound = true;
+    return;
+  }
+  if (_textToolbarBound) {
+    _textToolbarBound = false;
+    resetTextStyleDefaults();
+  }
+}
+
+/** 新規配置の直前 (③)。 */
+function releaseTextToolbarBinding() {
+  if (!_textToolbarBound) return;
+  _textToolbarBound = false;
+  resetTextStyleDefaults();
+}
+
+/** viewer.onTextEditEnd から (①)。編集を終わらせたのが書式バー自身の
+ *  クリック (サイズ / 色を選ぼうとしている最中) のときは触らない。 */
+function handleTextEditEnd(id) {
+  const ov = projectStore?.get(id);
+  if (ov && ov.type !== "text" && !_isCalloutOverlay(ov)) return;
+  setTimeout(() => {
+    if (viewer?._editingId) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest(".mode-options")) return;
+    if (_hasTextLikeSelection()) {
+      _textToolbarBound = true;
+      return;
+    }
+    _textToolbarBound = false;
+    resetTextStyleDefaults();
+  }, 0);
+}
+
 if (textFontSel) {
   const saved = localStorage.getItem(TEXT_FONT_STORAGE_KEY);
   if (saved && saved !== "default") textFontSel.value = saved;
@@ -5195,10 +5319,9 @@ if (textFontSel) {
   });
 }
 if (textSizeSel) {
-  const saved = localStorage.getItem(TEXT_SIZE_STORAGE_KEY);
-  if (saved) textSizeSel.value = saved;
+  // サイズは記憶しない (常に 12pt から)。旧バージョンの保存値は掃除する。
+  localStorage.removeItem(TEXT_SIZE_STORAGE_KEY);
   textSizeSel.addEventListener("change", () => {
-    localStorage.setItem(TEXT_SIZE_STORAGE_KEY, String(currentTextFontSize()));
     const applied = applyTextStyleToEditingOrSelected();
     if (!applied && isOpen && placementMode !== "text" && !viewer._editingId) {
       setPlacementMode("text");
@@ -5207,12 +5330,9 @@ if (textSizeSel) {
 }
 const TEXT_COLOR_STORAGE_KEY = "kpdf3.textColor";
 if (textColorSel) {
-  const saved = localStorage.getItem(TEXT_COLOR_STORAGE_KEY);
-  if (saved && Array.from(textColorSel.options).some((o) => o.value === saved)) {
-    textColorSel.value = saved;
-  }
+  // 色も記憶しない (常に黒から)。旧バージョンの保存値は掃除する。
+  localStorage.removeItem(TEXT_COLOR_STORAGE_KEY);
   textColorSel.addEventListener("change", () => {
-    localStorage.setItem(TEXT_COLOR_STORAGE_KEY, currentTextColor());
     const applied = applyTextStyleToEditingOrSelected();
     if (!applied && isOpen && placementMode !== "text" && !viewer._editingId) {
       setPlacementMode("text");
