@@ -2592,17 +2592,52 @@ document.addEventListener("input", (e) => {
   }
 }, true);
 
+/** 文字を打ち込む入力部品か (contentEditable / textarea / テキスト系 input)。 */
+function _isTextEntryTarget(t) {
+  if (!(t instanceof HTMLElement)) return false;
+  if (t.isContentEditable || t.tagName === "TEXTAREA") return true;
+  if (t.tagName !== "INPUT") return false;
+  const type = (t.getAttribute("type") || "text").toLowerCase();
+  return !["range", "checkbox", "radio", "button", "submit", "reset", "file", "color", "image"]
+    .includes(type);
+}
+
+/** id の枠が「直前の操作で置いたばかり・未入力」なら、その配置コマンドを返す。 */
+function _freshPlacementCommand(id) {
+  if (!id || _inlineEditDirtyId === id) return null;
+  const top = typeof history?.peekUndo === "function" ? history.peekUndo() : null;
+  if (!(top instanceof AddOverlayCommand) || top._snapshot?.id !== id) return null;
+  return top;
+}
+
 /** 編集中の枠が「直前の操作で置いたばかり・未入力」なら、編集を抜けて
  *  配置そのものを Undo する。該当しなければ何もせず false。 */
 function undoFreshPlacementWhileEditing(target) {
   const editId = viewer?._editingId;
-  if (!editId || _inlineEditDirtyId === editId) return false;
   if (!(target instanceof HTMLElement)) return false;
-  if (target.closest(".overlay")?.dataset?.overlayId !== editId) return false;
-  const top = typeof history?.peekUndo === "function" ? history.peekUndo() : null;
-  if (!(top instanceof AddOverlayCommand) || top._snapshot?.id !== editId) return false;
+  if (!editId || target.closest(".overlay")?.dataset?.overlayId !== editId) return false;
+  const top = _freshPlacementCommand(editId);
+  if (!top) return false;
+  // exitTextEdit → onTextEditEnd → discardUntouchedTextPlacement が先に
+  // 取り消すことがある (テキスト枠)。二重に undo しないよう先頭を見直す。
   viewer.exitTextEdit();
-  if (getSelectedIds().includes(editId)) clearSelection();
+  if (history.peekUndo() === top) {
+    if (getSelectedIds().includes(editId)) clearSelection();
+    history.undo();
+  }
+  return true;
+}
+
+/** 誤クリック対策: 置いたまま 1 文字も打たずに編集を抜けたテキスト枠
+ *  (初期値「テキスト」のまま) は、置かなかったことにする。連続入力
+ *  (sticky) のまま、空振りのクリックが紙に残らないようにするため。
+ *  対象は連続配置されるテキスト枠だけ (吹き出しはドラッグで置くので除外)。 */
+function discardUntouchedTextPlacement(id) {
+  const top = _freshPlacementCommand(id);
+  if (!top) return false;
+  const ov = projectStore?.get(id);
+  if (!ov || ov.type !== "text") return false;
+  if (getSelectedIds().includes(id)) clearSelection();
   history.undo();
   return true;
 }
@@ -3960,8 +3995,10 @@ window.addEventListener("keydown", (e) => {
   }
 
   // Other shortcuts (undo/redo) defer to the host text input's native
-  // handling while editing.
-  if (inText) return;
+  // handling while editing. 文字を打たない input (スライダー / チェック
+  // ボックス / ラジオ等) にフォーカスが残っているだけなら native undo は
+  // 無いので、アプリ側のショートカットを通す。
+  if (inText && _isTextEntryTarget(target)) return;
 
   if (key === "z" && !e.shiftKey) {
     e.preventDefault();
@@ -5292,6 +5329,7 @@ function releaseTextToolbarBinding() {
 /** viewer.onTextEditEnd から (①)。編集を終わらせたのが書式バー自身の
  *  クリック (サイズ / 色を選ぼうとしている最中) のときは触らない。 */
 function handleTextEditEnd(id) {
+  discardUntouchedTextPlacement(id);
   const ov = projectStore?.get(id);
   if (ov && ov.type !== "text" && !_isCalloutOverlay(ov)) return;
   setTimeout(() => {
