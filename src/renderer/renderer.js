@@ -281,6 +281,7 @@ const btnSplit = $("btn-split");
 const btnModeRegionImage = $("btn-mode-region-image");
 const btnRotateLeft = $("btn-rotate-left");
 const btnRotateRight = $("btn-rotate-right");
+const btnRotate180 = $("btn-rotate-180");
 const viewer = new Viewer(viewerContainer, {
   projectStore,
   onPagePointerDown: handlePagePointerDown,
@@ -1472,6 +1473,46 @@ function dispatchPageCtx(target) {
     setPlacementMode(mode);
   }
 }
+// ---- 右ダブルクリック = 幅をウィンドウに合わせる (2026-12-25) -------------
+// 1 回目の右クリックは従来どおり (ページ右クリックメニュー等が出る)。
+// 同じ場所で続けてもう 1 回右クリックされたら、出たメニューを閉じて
+// Ctrl+3 / 表示メニューと同じ actionZoomFit を呼ぶ。2 回目はカーソル直下に
+// 出たメニューの上に落ちるので、capture で先取りしてメニュー項目の誤発火と
+// 2 回目の contextmenu を止める。文字入力中 (contentEditable / 入力欄) は対象外。
+const RIGHT_DBL_MS = 450;
+const RIGHT_DBL_PX = 6;
+let _rightDown = null; // { t, x, y } — viewer 内で始まった直前の右クリック
+let _swallowContextMenuUntil = 0;
+document.addEventListener("pointerdown", (ev) => {
+  if (ev.button !== 2) { _rightDown = null; return; }
+  const now = performance.now();
+  const prev = _rightDown;
+  _rightDown = null;
+  if (!isOpen || _isTextEntryTarget(ev.target) || viewer._editingId) return;
+  if (prev && now - prev.t <= RIGHT_DBL_MS
+      && Math.abs(ev.clientX - prev.x) <= RIGHT_DBL_PX
+      && Math.abs(ev.clientY - prev.y) <= RIGHT_DBL_PX) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    _swallowContextMenuUntil = now + 600;
+    hidePageContextMenu();
+    hideOverlayContextMenu();
+    actionZoomFit();
+    if (isOpen) wsStatus.textContent = `幅に合わせました (${Math.round(viewer.zoom * 100)}%)`;
+    return;
+  }
+  if (ev.target instanceof Node && viewerContainer.contains(ev.target)) {
+    _rightDown = { t: now, x: ev.clientX, y: ev.clientY };
+  }
+}, { capture: true });
+document.addEventListener("contextmenu", (e) => {
+  if (performance.now() < _swallowContextMenuUntil) {
+    _swallowContextMenuUntil = 0;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, { capture: true });
+
 viewerContainer.addEventListener("contextmenu", (e) => {
   if (!isOpen) return;
   // Let overlay's own contextmenu (which stops propagation) handle
@@ -1788,6 +1829,7 @@ function setOpen(open) {
   btnSplit.disabled = !open;
   btnRotateLeft.disabled = !open;
   btnRotateRight.disabled = !open;
+  if (btnRotate180) btnRotate180.disabled = !open;
   if (redactionColorSel) redactionColorSel.disabled = !open;
   if (textFontSel) textFontSel.disabled = !open;
   if (textSizeSel) textSizeSel.disabled = !open;
@@ -1950,6 +1992,7 @@ function refreshMenuState() {
     find: isOpen,
     "rotate-left": isOpen,
     "rotate-right": isOpen,
+    "rotate-180": isOpen,
     "page-popup": isOpen,
     "detach-tab": isOpen,
     "mode-text": isOpen,
@@ -2973,6 +3016,10 @@ async function runRotationWithIndicator(targets, delta) {
 }
 function actionRotateLeft() { return rotateCurrentPage(-90); }
 function actionRotateRight() { return rotateCurrentPage(+90); }
+// 180° 回転 (2026-12-25)。サムネ右クリック「180° 回転」と同じく既存の
+// rotatePageBy(pageNo, 180) を 1 回呼ぶだけ (90° を 2 回押すのと結果は同じで、
+// 再構築が 1 回で済む)。対象ページの決め方・処理中表示・中止も 90° と共通。
+function actionRotate180() { return rotateCurrentPage(180); }
 
 function applyZoom(z) {
   viewer.setZoom(z);
@@ -3768,6 +3815,7 @@ const menuBar = new MenuBar({
     "page-goto": actionPageGoto,
     "rotate-left": actionRotateLeft,
     "rotate-right": actionRotateRight,
+    "rotate-180": actionRotate180,
     "toggle-bookmarks": actionToggleBookmarks,
     "page-popup": actionOpenPagePopup,
     "detach-tab": () => $("btn-detach-tab")?.click(),
@@ -4188,6 +4236,7 @@ const STATUS_HINTS = {
   "btn-split": "PDF をパートごとに分割保存します",
   "btn-rotate-left": "現在のページを左に 90° 回転します",
   "btn-rotate-right": "現在のページを右に 90° 回転します",
+  "btn-rotate-180": "現在のページを 180° 回転します (上下を逆に)",
   "zoom-select": "表示倍率を選びます",
   "win-minimize": "ウィンドウを最小化します",
   "win-maximize": "ウィンドウを最大化／復元します",
@@ -4232,6 +4281,7 @@ const MENU_HINTS = {
   properties: "この PDF の情報を表示 (メタデータ・ページサイズ・フォント一覧など)",
   "rotate-left": "現在のページを左に 90° 回転します",
   "rotate-right": "現在のページを右に 90° 回転します",
+  "rotate-180": "現在のページを 180° 回転します (上下を逆に)",
   "page-popup": "現在のページを別ウインドウで表示します (比較用)",
   "detach-tab": "現在のタブを別ウインドウに分離します",
   find: "PDF 内のテキストを検索します (Ctrl+Shift+F)",
@@ -4665,6 +4715,7 @@ const STAMP_POPUP_POS_KEY = "kpdf3.stampPopupPos";
 
 btnRotateLeft.addEventListener("click", actionRotateLeft);
 btnRotateRight.addEventListener("click", actionRotateRight);
+btnRotate180?.addEventListener("click", actionRotate180);
 
 // β.80: フォーム palette popup の開閉 + ドラッグ + 位置永続化。
 // スタンプ palette と同じ流儀。toolbar 「フォーム」ボタン押下で
